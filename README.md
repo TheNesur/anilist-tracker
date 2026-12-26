@@ -81,7 +81,7 @@ If a site isn't in our supported list, the extension attempts **generic detectio
 
 Building and running the extension yourself for personal, noncommercial use is allowed. See [LICENSE.md](./LICENSE.md) for the terms.
 
-**Prerequisites:** Node.js 18+, npm
+**Prerequisites:** Node.js 20.19+, 22.12+ or 24+, npm
 
 ```bash
 git clone https://github.com/TheNesur/anilist-tracker.git
@@ -247,9 +247,9 @@ Additional security measures:
 ## Contributing
 
 1. Fork the repository
-2. Create a feature branch from `dev`: `git checkout -b feature/my-feature`
+2. Create a feature branch from `main`: `git checkout -b feature/my-feature`
 3. Commit your changes
-4. Open a Pull Request toward `dev`
+4. Open a Pull Request toward `main`
 
 Please keep PRs focused and avoid mixing unrelated changes.
 
