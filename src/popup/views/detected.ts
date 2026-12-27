@@ -166,16 +166,19 @@ async function selectMedia(media: AniListMedia): Promise<void> {
   if (detection) {
     await saveTitleMapping(detection.title, detection.mediaType, media.id);
 
-    let sourceHostname: string | null = null;
-    try { sourceHostname = new URL(detection.url).hostname; } catch { sourceHostname = null; }
+    const tabState = await readTabState();
+    if (tabState.initialSearchEmpty && tabState.lastDetectionUrl === detection.url) {
+      let sourceHostname: string | null = null;
+      try { sourceHostname = new URL(detection.url).hostname; } catch { sourceHostname = null; }
 
-    submitAlias({
-      alias: detection.title,
-      mediaType: detection.mediaType,
-      mediaId: media.id,
-      mediaTitle: media.title.english ?? media.title.romaji,
-      sourceHostname,
-    });
+      submitAlias({
+        alias: detection.title,
+        mediaType: detection.mediaType,
+        mediaId: media.id,
+        mediaTitle: media.title.english ?? media.title.romaji,
+        sourceHostname,
+      });
+    }
   }
 
   const response = await fetchProgress(media.id);

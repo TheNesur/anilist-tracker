@@ -27,10 +27,16 @@ export function installChromeMock(initialLocal: Items = {}) {
     tabs: {
       query: vi.fn(async (): Promise<{ id: number; url: string }[]> => []),
       create: vi.fn(async () => ({})),
+      onUpdated: { addListener: vi.fn() },
+      onRemoved: { addListener: vi.fn() },
+    },
+    action: {
+      setBadgeText: vi.fn(async () => undefined),
+      setBadgeBackgroundColor: vi.fn(async () => undefined),
     },
     runtime: {
       getURL: (path: string) => `chrome-extension://test/${path}`,
-      sendMessage: vi.fn(async () => undefined),
+      sendMessage: vi.fn(async (_message?: unknown): Promise<unknown> => undefined),
     },
     i18n: { getMessage: () => "" },
   };

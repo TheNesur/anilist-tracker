@@ -77,6 +77,7 @@ async function runDetection(detection: MediaDetection, tabId: number): Promise<v
     confirmedMedia: null,
     confirmedMediaManual: false,
     searchResults: null,
+    initialSearchEmpty: false,
     currentProgress: null,
     apiError: null,
     detectionFailed: false,
@@ -112,6 +113,7 @@ async function runDetection(detection: MediaDetection, tabId: number): Promise<v
         : await searchManga(searchTitle, token);
 
       if (results.length === 0) {
+        await setTabState(tabId, { initialSearchEmpty: true });
         const alias = await lookupAlias(detection.title, detection.mediaType);
         if (alias) {
           const media = await resolveMedia(alias.mediaId, token);
