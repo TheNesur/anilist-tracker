@@ -4,7 +4,7 @@
 
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
-![Version](https://img.shields.io/badge/version-0.6.0-green)
+![Version](https://img.shields.io/badge/version-0.6.1-green)
 [![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange)](./LICENSE.md)
 [![Edge Add-ons](https://img.shields.io/badge/Edge%20Add--ons-available-0078D4?logo=microsoftedge)](https://microsoftedge.microsoft.com/addons/detail/anilist-tracker)
 
@@ -81,7 +81,7 @@ If a site isn't in our supported list, the extension attempts **generic detectio
 
 Building and running the extension yourself for personal, noncommercial use is allowed. See [LICENSE.md](./LICENSE.md) for the terms.
 
-**Prerequisites:** Node.js 18+, npm
+**Prerequisites:** Node.js 20.19+, 22.12+ or 24+, npm
 
 ```bash
 git clone https://github.com/TheNesur/anilist-tracker.git
@@ -148,7 +148,8 @@ On supported catalog/homepage listings, an optional, separate flow runs alongsid
 src/
 ├── background/         # Service worker — OAuth, AniList API, message routing, alias system
 ├── content/
-│   ├── index.ts        # Content script — chapter/episode detection on supported sites
+│   ├── index.ts        # Content script — chapter/episode detection on enabled sites
+│   ├── dynamic-entry.ts # Entry of the content/dynamic.js bundle injected on optional sites
 │   └── catalog.ts       # Content script — optional catalog/homepage status overlay
 ├── parsers/
 │   ├── manga/           # Site-specific DOM parsers (manga/webtoon)
@@ -158,6 +159,8 @@ src/
 │   └── index.ts          # Parser factory
 ├── popup/               # Extension popup UI
 ├── options/              # Settings page
+├── onboarding/           # First-run page: choose which sites to enable (manga / anime)
+├── sites/                # Site catalog, enabled-sites state, permission requests, sites page
 ├── types/                # Shared TypeScript types
 └── utils/                # AniList GraphQL client, storage, i18n
 _locales/
@@ -172,10 +175,13 @@ The OAuth token exchange and community title-matching endpoints are handled by a
 ## Adding a New Site
 
 1. Create a parser class in `src/parsers/manga/` or `src/parsers/anime/` implementing `SiteParser`
-2. Add the site to `SupportedSite` in `src/types/index.ts`
-3. Register the parser in `src/parsers/index.ts` → `getParser()`
-4. Add URL patterns to `public/manifest.json` → `content_scripts.matches`
-5. Add the hostname mapping in `src/popup/popup.ts` → `SUPPORTED_HOSTNAMES`
+2. Add the site id to `SupportedSite` in `src/types/index.ts`
+3. Register the parser in `src/parsers/index.ts` → `resolveParser()`
+4. Add the site to `src/sites/catalog.ts` (display name, kinds, hostnames, `official`, `defaultEnabled`) with `access: "optional"`
+
+**Do not add the site to `public/manifest.json`.** New required host permissions or content script matches make the browser disable the extension on update until the user accepts them. Sites with `access: "optional"` are declared in `optional_host_permissions` (generated from the catalog at build time), requested at runtime when the user turns the site on, and injected through `chrome.scripting.registerContentScripts` using the separate `content/dynamic.js` bundle (`vite.content.config.ts`). The existing sites keep `access: "static"` and stay in the manifest as they were in 0.6.0.
+
+`npm run build` runs `scripts/check-permissions.mjs`, which fails if the built manifest requires anything beyond `scripts/frozen-manifest.json`.
 
 ```typescript
 export class MySiteParser implements SiteParser {
@@ -241,9 +247,9 @@ Additional security measures:
 ## Contributing
 
 1. Fork the repository
-2. Create a feature branch from `dev`: `git checkout -b feature/my-feature`
+2. Create a feature branch from `main`: `git checkout -b feature/my-feature`
 3. Commit your changes
-4. Open a Pull Request toward `dev`
+4. Open a Pull Request toward `main`
 
 Please keep PRs focused and avoid mixing unrelated changes.
 

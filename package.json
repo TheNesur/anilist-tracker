@@ -1,22 +1,26 @@
 {
   "name": "anilist-tracker",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "A Chrome/Edge extension that automatically detects manga, manhwa, and anime progress and syncs it to your AniList account.",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && vite build -c vite.content.config.ts && node scripts/check-permissions.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "build:dev": "vite build --mode development",
-    "build:store": "vite build && cd dist && zip -r ../anilist-tracker-store.zip . -x \"*.map\""
+    "test": "vitest run",
+    "build:dev": "vite build --mode development && vite build -c vite.content.config.ts --mode development",
+    "check:permissions": "node scripts/check-permissions.mjs",
+    "build:store": "npm run build && cd dist && zip -r ../anilist-tracker-store.zip . -x \"*.map\""
   },
   "devDependencies": {
     "@crxjs/vite-plugin": "^2.0.0-beta.28",
     "@types/chrome": "^0.0.287",
     "@types/node": "^26.1.1",
+    "jsdom": "^27.4.0",
     "typescript": "^5.7.0",
-    "vite": "^6.0.0"
+    "vite": "^6.0.0",
+    "vitest": "^4.1.12"
   }
 }

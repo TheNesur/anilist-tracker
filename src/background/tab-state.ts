@@ -4,6 +4,7 @@ export interface TabDetectionState {
   lastDetection: MediaDetection | null;
   lastDetectionUrl: string | null;
   searchResults: AniListMedia[] | null;
+  initialSearchEmpty: boolean;
   confirmedMedia: AniListMedia | null;
   confirmedMediaManual: boolean;
   currentProgress: number | null;
@@ -17,6 +18,7 @@ export const DEFAULT_TAB_STATE: TabDetectionState = {
   lastDetection: null,
   lastDetectionUrl: null,
   searchResults: null,
+  initialSearchEmpty: false,
   confirmedMedia: null,
   confirmedMediaManual: false,
   currentProgress: null,
