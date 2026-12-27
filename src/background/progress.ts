@@ -21,6 +21,7 @@ const MAX_PENDING = 50;
 const BATCH_CHUNK_SIZE = 25;
 
 let flushing = false;
+let queueChain: Promise<unknown> = Promise.resolve();
 
 export interface UpdateOptions {
   tabId?: number;
@@ -94,49 +95,101 @@ function prunePending(queue: PendingUpdate[]): PendingUpdate[] {
   return fresh.length > MAX_PENDING ? fresh.slice(fresh.length - MAX_PENDING) : fresh;
 }
 
+function withQueueLock<T>(task: () => Promise<T>): Promise<T> {
+  const next = queueChain.then(task, task);
+  queueChain = next.catch(() => {});
+  return next;
+}
+
+async function readPrunedQueue(): Promise<PendingUpdate[]> {
+  const { pendingUpdates } = await getStorage();
+  const queue = prunePending(pendingUpdates);
+
+  if (queue.length !== pendingUpdates.length) {
+    await setStorage({ pendingUpdates: queue });
+  }
+
+  return queue;
+}
+
+function isSameMedia(a: PendingUpdate, b: PendingUpdate): boolean {
+  return a.mediaId === b.mediaId && a.mediaType === b.mediaType;
+}
+
+async function ensureRetryAlarm(): Promise<void> {
+  const existing = await chrome.alarms.get(PENDING_RETRY_ALARM);
+  if (existing) return;
+
+  const { pendingRetryMinutes } = await getStorage();
+  await scheduleRetry(pendingRetryMinutes || RETRY_MIN_MINUTES);
+}
+
 export async function queuePendingUpdate(
   mediaId: number,
   progress: number,
   mediaType: MediaType,
   tabId?: number
 ): Promise<void> {
-  const storage = await getStorage();
-  const pending = prunePending([...storage.pendingUpdates]);
-  const existingIndex = pending.findIndex(
-    (p) => p.mediaId === mediaId && p.mediaType === mediaType
-  );
+  await withQueueLock(async () => {
+    const storage = await getStorage();
+    const pending = prunePending([...storage.pendingUpdates]);
+    const existingIndex = pending.findIndex(
+      (p) => p.mediaId === mediaId && p.mediaType === mediaType
+    );
 
-  if (existingIndex !== -1) {
-    if (pending[existingIndex].progress < progress) {
-      pending[existingIndex] = {
-        ...pending[existingIndex],
-        progress,
-        queuedAt: pending[existingIndex].queuedAt ?? Date.now(),
-      };
+    if (existingIndex !== -1) {
+      if (pending[existingIndex].progress < progress) {
+        pending[existingIndex] = {
+          ...pending[existingIndex],
+          progress,
+          queuedAt: pending[existingIndex].queuedAt ?? Date.now(),
+        };
+      }
+    } else {
+      pending.push({ mediaId, progress, mediaType, queuedAt: Date.now(), attempts: 0 });
     }
-  } else {
-    pending.push({ mediaId, progress, mediaType, queuedAt: Date.now(), attempts: 0 });
-  }
 
-  const capped = prunePending(pending);
-  await setStorage({ pendingUpdates: capped });
+    const capped = prunePending(pending);
+    await setStorage({ pendingUpdates: capped });
 
-  if (tabId !== undefined) {
-    clearTabBadge(tabId);
-  }
-  updatePendingBadge(capped.length);
+    if (tabId !== undefined) {
+      clearTabBadge(tabId);
+    }
+    updatePendingBadge(capped.length);
 
-  const existingAlarm = await chrome.alarms.get(PENDING_RETRY_ALARM);
-  if (!existingAlarm) {
-    await scheduleRetry(storage.pendingRetryMinutes || RETRY_MIN_MINUTES);
-  }
+    await ensureRetryAlarm();
+  });
+}
+
+function settleQueue(done: PendingUpdate[], failed: PendingUpdate[], deferred: boolean): Promise<void> {
+  return withQueueLock(async () => {
+    const storage = await getStorage();
+    const queue = prunePending(storage.pendingUpdates)
+      .filter((entry) => !done.some((sent) => isSameMedia(sent, entry) && entry.progress <= sent.progress))
+      .map((entry) =>
+        failed.some((item) => isSameMedia(item, entry))
+          ? { ...entry, attempts: (entry.attempts ?? 0) + 1 }
+          : entry
+      );
+
+    await setStorage({ pendingUpdates: queue });
+    updatePendingBadge(queue.length);
+
+    if (queue.length === 0) {
+      await clearRetry();
+    } else if (deferred) {
+      await scheduleRetry((storage.pendingRetryMinutes || RETRY_MIN_MINUTES) * RETRY_BACKOFF_FACTOR);
+    } else {
+      await scheduleRetry(RETRY_MIN_MINUTES);
+    }
+  });
 }
 
 async function dropAlreadySyncedEntries(
   queue: PendingUpdate[],
   userId: number,
   token: string
-): Promise<{ keep: PendingUpdate[]; skipped: number }> {
+): Promise<PendingUpdate[]> {
   const types = Array.from(new Set(queue.map((entry) => entry.mediaType)));
   const known = new Map<MediaType, Record<number, number>>();
 
@@ -145,18 +198,14 @@ async function dropAlreadySyncedEntries(
   }
 
   const keep: PendingUpdate[] = [];
-  let skipped = 0;
 
   for (const entry of queue) {
     const current = known.get(entry.mediaType)?.[entry.mediaId];
-    if (current !== undefined && current >= entry.progress) {
-      skipped++;
-      continue;
-    }
+    if (current !== undefined && current >= entry.progress) continue;
     keep.push(entry);
   }
 
-  return { keep, skipped };
+  return keep;
 }
 
 export async function flushPendingUpdates(options: { force?: boolean } = {}): Promise<void> {
@@ -168,19 +217,17 @@ export async function flushPendingUpdates(options: { force?: boolean } = {}): Pr
       clearBlock();
     }
 
+    const queue = await withQueueLock(async () => {
+      const pending = await readPrunedQueue();
+      if (pending.length === 0) {
+        await clearRetry();
+        updatePendingBadge(0);
+      }
+      return pending;
+    });
+    if (queue.length === 0) return;
+
     const storage = await getStorage();
-    const queue = prunePending(storage.pendingUpdates);
-
-    if (queue.length !== storage.pendingUpdates.length) {
-      await setStorage({ pendingUpdates: queue });
-    }
-
-    if (queue.length === 0) {
-      await clearRetry();
-      updatePendingBadge(0);
-      return;
-    }
-
     const token = await getToken();
     if (!token) return;
 
@@ -200,12 +247,7 @@ export async function flushPendingUpdates(options: { force?: boolean } = {}): Pr
 
     let coherent: PendingUpdate[];
     try {
-      const checked = await dropAlreadySyncedEntries(queue, userId, token);
-      coherent = checked.keep;
-      if (checked.skipped > 0) {
-        await setStorage({ pendingUpdates: coherent });
-        updatePendingBadge(coherent.length);
-      }
+      coherent = await dropAlreadySyncedEntries(queue, userId, token);
     } catch (err) {
       if (isTokenExpiredError(err)) {
         await handleTokenExpired();
@@ -216,24 +258,13 @@ export async function flushPendingUpdates(options: { force?: boolean } = {}): Pr
       return;
     }
 
-    if (coherent.length === 0) {
-      await setStorage({ pendingUpdates: [] });
-      updatePendingBadge(0);
-      await clearRetry();
-      return;
-    }
-
-    const remaining: PendingUpdate[] = [];
+    const done = queue.filter((entry) => !coherent.includes(entry));
+    const failed: PendingUpdate[] = [];
     const dropped: string[] = [];
     let deferred = false;
 
-    for (let i = 0; i < coherent.length; i += BATCH_CHUNK_SIZE) {
+    for (let i = 0; i < coherent.length && !deferred; i += BATCH_CHUNK_SIZE) {
       const chunk = coherent.slice(i, i + BATCH_CHUNK_SIZE);
-
-      if (deferred) {
-        remaining.push(...chunk);
-        continue;
-      }
 
       try {
         const results = await saveProgressBatch(
@@ -242,44 +273,24 @@ export async function flushPendingUpdates(options: { force?: boolean } = {}): Pr
         );
 
         results.forEach((result, idx) => {
+          done.push(chunk[idx]);
           if (result.success) return;
           dropped.push(`${chunk[idx].mediaId}: ${result.error ?? "Unknown error"}`);
         });
       } catch (err) {
+        deferred = true;
         if (isTokenExpiredError(err)) {
           await handleTokenExpired();
-          remaining.push(...coherent.slice(i));
-          deferred = true;
           break;
         }
-        if (isAniListUnreachableError(err)) {
-          remaining.push(...chunk.map((entry) => ({
-            ...entry,
-            attempts: (entry.attempts ?? 0) + 1,
-          })));
-          deferred = true;
-          continue;
+        if (!isAniListUnreachableError(err)) {
+          console.error("[AniList Tracker] Pending flush failed:", errMsg(err));
         }
-        console.error("[AniList Tracker] Pending flush failed:", errMsg(err));
-        remaining.push(...chunk.map((entry) => ({
-          ...entry,
-          attempts: (entry.attempts ?? 0) + 1,
-        })));
-        deferred = true;
+        failed.push(...chunk);
       }
     }
 
-    await setStorage({ pendingUpdates: remaining });
-    updatePendingBadge(remaining.length);
-
-    if (remaining.length === 0) {
-      await clearRetry();
-    } else if (deferred) {
-      const current = storage.pendingRetryMinutes || RETRY_MIN_MINUTES;
-      await scheduleRetry(current * RETRY_BACKOFF_FACTOR);
-    } else {
-      await scheduleRetry(RETRY_MIN_MINUTES);
-    }
+    await settleQueue(done, failed, deferred);
 
     if (dropped.length > 0) {
       console.error("[AniList Tracker] Pending updates dropped:", dropped.join(" | "));
@@ -291,22 +302,15 @@ export async function flushPendingUpdates(options: { force?: boolean } = {}): Pr
 }
 
 export async function resumePendingRetry(): Promise<void> {
-  const storage = await getStorage();
-  const queue = prunePending(storage.pendingUpdates);
+  await withQueueLock(async () => {
+    const queue = await readPrunedQueue();
+    updatePendingBadge(queue.length);
 
-  if (queue.length !== storage.pendingUpdates.length) {
-    await setStorage({ pendingUpdates: queue });
-  }
+    if (queue.length === 0) {
+      await clearRetry();
+      return;
+    }
 
-  updatePendingBadge(queue.length);
-
-  if (queue.length === 0) {
-    await clearRetry();
-    return;
-  }
-
-  const existing = await chrome.alarms.get(PENDING_RETRY_ALARM);
-  if (!existing) {
-    await scheduleRetry(storage.pendingRetryMinutes || RETRY_MIN_MINUTES);
-  }
+    await ensureRetryAlarm();
+  });
 }
